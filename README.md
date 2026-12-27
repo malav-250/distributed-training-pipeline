@@ -54,8 +54,11 @@ itself generated, with the values embedded as data labels.
 **What this benchmark measures.** A decode-and-load pass: walk the nine dataset
 directories, decode each video with OpenCV sampling every 30th frame, resize
 each sampled frame to 224x224, load the pose JSON files, and collect the results
-into dataframes. The run behind the chart covered **917 videos and 151 JSON
-files**; the pose pickle directory was absent, so 0 pickle files were read.
+into dataframes. The retained notebook's own captured run covered **917 videos
+and 151 JSON files** and found no pose pickle directory. Its timings differ from
+the chart's at every CPU count, so the chart comes from a separate execution of
+the same code whose run log was not retained: the scope figures describe the
+code and the captured run, not a verified property of the charted run.
 
 It is **not** the full feature pipeline. Feature extraction, ResNet-50
 initialisation, HDF5 writing and the 300-frame cap are all outside the timed
@@ -180,10 +183,13 @@ charts and results files. They are not an independently reproducible benchmark
 suite: the cluster environment, the exact per-run configuration and the command
 lines that produced each chart were not retained, and the processed feature
 store is not published. The retained notebook source sweeps a narrower set of
-CPU counts than the chart shows and records different timings from its own
-captured run, which places the chart in a session whose configuration no longer
-exists. Re-running these experiments would require rebuilding the dataset and
-re-deriving the configuration, and the numbers would not be expected to match.
+CPU counts than the chart shows, and its captured run logs different timings at
+every CPU count (962.0/728.1/429.5 s on the chart against 607.89/469.57/251.24 s
+in the log). The chart therefore comes from a session whose configuration no
+longer exists, and no surviving artifact ties the charted numbers to a specific
+dataset scope. Re-running these experiments would require rebuilding the
+dataset and re-deriving the configuration, and the numbers would not be
+expected to match.
 
 ## Stack
 
