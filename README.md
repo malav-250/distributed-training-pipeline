@@ -1,94 +1,198 @@
-# Real-Time Parallel Shoplifting Detection using Multimodal AI
+# Distributed GPU Training Pipeline
 
-Advanced parallel computing framework for real-time shoplifting detection combining ResNet-50 visual features with pose estimation data. Implements and benchmarks Joblib, Dask, DP, DDP and FSDP parallelization strategies across multi-GPU clusters, achieving 81% detection accuracy with optimized throughput.
+Parallel video preprocessing and multi-GPU training benchmarks for video
+anomaly detection, built as a two-person graduate project for CSYE 7105 (High
+Performance Computing) at Northeastern University.
 
-## Project Overview
+**This repository is documentation.** It holds the write-up and the measured
+results; it does not contain source code. The implementation is a joint
+academic submission and is not published here.
 
-This project addresses the significant challenge of shoplifting detection in retail environments using high-performance parallel computing techniques and multimodal AI. By combining visual features with pose estimation data and implementing various parallelization strategies, we've developed a system that can efficiently process surveillance video data in real-time while maintaining high detection accuracy.
+---
 
-## Key Features
+## The problem
 
-- **Multimodal Feature Extraction**: Combines ResNet-50 visual features with PoseLift pose estimation data
-- **Multiple Parallelization Strategies**:
-  - Joblib and Dask for CPU-based data loading and preprocessing
-  - Data Parallel (DP) for basic multi-GPU training
-  - Distributed Data Parallel (DDP) for process-based efficient parallelism
-  - Fully Sharded Data Parallel (FSDP) for memory-optimized parameter sharding
-- **Optimized Data Pipeline**: Compresses 32GB of raw video data to 4.2GB HDF5 format for efficient storage and retrieval
-- **Performance Monitoring**: Real-time visualization of GPU utilization and temperature using Weights & Biases
-- **Multi-task Learning Model**: Combined anomaly detection and action classification
+Video is an expensive training input. Decoding MP4 on every epoch starves the
+GPUs long before the model becomes the bottleneck, so the useful question is
+not "how do I train faster" but "which bottleneck am I actually paying for."
+That splits in two: getting frames into a form a GPU can stream, and then
+finding out which parallelism strategy earns its coordination overhead on a
+single multi-GPU node.
 
-## Performance Highlights
+## Pipeline
 
-- **High Accuracy**: 81% anomaly detection accuracy with 0.78 F1 score
-- **Efficient Scaling**: 39% reduction in training time when scaling from 1 to 3 GPUs
-- **Memory Optimization**: FSDP with SHARD_GRAD_OP strategy offers the best balance of memory efficiency and computational performance
-- **Mixed Precision Acceleration**: Additional 1.5x speedup with minimal accuracy impact
+A 950-video subset of UCF-Crime (~60.6 hours) is sampled at every 15th frame,
+capped at 300 frames per clip and resized to 224x224, then pushed through a
+pre-trained ResNet-50 with its classification head removed into 2048-dimensional
+feature vectors, written to a single HDF5 store. Training then streams tensors
+instead of decoding video.
 
-## Dataset
+Frame extraction is parallelised across worker processes with Joblib and Dask.
+The model is a multi-task head over those features, with separate branches for
+binary anomaly detection and action classification.
 
-We utilized the UCF Crime dataset, a comprehensive collection of real-world surveillance videos:
-- Total videos: 1,900 with 128 hours of footage
-- Original size: 104GB, optimized subset: 32GB 
-- Includes multiple crime categories with focus on shoplifting events
-- Processed into 4.2GB HDF5 format for efficient training
+| | |
+|---|---|
+| Videos processed | 950 (500 normal / 450 anomalous) |
+| Footage | ~60.6 hours |
+| Frames retained | 166,756 of 2,493,073 (**6.7%**) |
+| Feature store | one HDF5 file of 2048-d ResNet-50 vectors |
+| Evaluation split | stratified 760 / 190 at **video** level, seed 42 |
 
-## Technical Implementation
+The reduction from raw video to feature store is a **lossy derived
+representation**, not compression: temporal subsampling, a frame cap, resizing
+and feature extraction all discard information by design. Size ratios between
+the two are not a compression ratio and not a measure of retrieval speed.
 
-### Parallel Data Loading & Preprocessing
+## Measured results
 
-- **Joblib**: Parallel video file processing with configurable worker counts
-- **Dask**: LocalCluster configuration with customizable workers per CPU
-- **Multi-threaded Frame Extraction**: Efficient temporal sampling at configurable intervals
+Every figure below is read from a chart or results file that the benchmark code
+itself generated, with the values embedded as data labels.
 
-### Feature Extraction Pipeline
+### Preprocessing — Joblib vs Dask across CPU counts
 
-- ResNet-50 pre-trained model with final classification layer removed
-- Parallel distribution of feature extraction tasks across available GPUs
-- Normalization and alignment of features across modalities
+**What this benchmark measures.** A decode-and-load pass: walk the nine dataset
+directories, decode each video with OpenCV sampling every 30th frame, resize
+each sampled frame to 224x224, load the pose JSON files, and collect the results
+into dataframes. The run behind the chart covered **917 videos and 151 JSON
+files**; the pose pickle directory was absent, so 0 pickle files were read.
 
-### Model Architecture
+It is **not** the full feature pipeline. Feature extraction, ResNet-50
+initialisation, HDF5 writing and the 300-frame cap are all outside the timed
+region, and the frame sampling here is every 30th frame rather than the
+pipeline's every 15th. Disk I/O is inside the timed region. Both
+implementations run worker **processes**, one per CPU — Joblib through its
+default process backend, Dask through a local cluster at one thread per worker.
 
-- Multi-task learning with shared feature extraction layers
-- Task-specific branches for anomaly detection and action classification
-- Batch normalization and dropout for improved training stability
+| CPUs | Joblib | Dask |
+|---:|---:|---:|
+| 1 | 962.0 s | 482.2 s |
+| 2 | 728.1 s | 414.1 s |
+| 4 | 429.5 s | 416.0 s |
 
-### Distributed Training Optimization
+Within each implementation, against its own one-CPU configuration:
 
-- DDP implementation with NCCL backend for GPU-to-GPU communication
-- FSDP with different sharding strategies for memory efficiency
-- Mixed precision training using Automatic Mixed Precision (AMP)
+| CPUs | Joblib speedup | Joblib time reduction | Dask speedup | Dask time reduction |
+|---:|---:|---:|---:|---:|
+| 1 | 1.00x | — | 1.00x | — |
+| 2 | 1.32x | 24.3% | 1.16x | 14.1% |
+| 4 | **2.24x** | **55.4%** | 1.16x | 13.7% |
 
-## Hardware Requirements
+Joblib scales across the measured range. Dask does not: its lowest measured
+time is at two CPUs, and the four-CPU configuration came in 1.9 seconds
+*slower* (+0.5%), so no improvement was observed from the extra parallelism.
+These are single observations with no repetition, so that 1.9-second difference
+is not distinguishable from run-to-run variation, and no cause is claimed for
+it.
 
-- NVIDIA GPUs (tested on NVIDIA Tesla V100 and NVIDIA RTX A5000)
-- CUDA 12.3+
-- PyTorch 1.13.1+
+### Reading these numbers honestly
 
-## Software Dependencies
+- **Single observations.** One run per configuration. No repeats, no averaging,
+  no variance. Nothing here supports a claim of statistical significance.
+- **The two implementations are not timed symmetrically.** Dask constructs and
+  tears down a local cluster *inside* its timed region; Joblib does not. Part
+  of the cross-implementation gap is fixed setup cost rather than throughput.
+- **Output equivalence was never checked.** Neither run asserts that the two
+  produce the same results, so the comparison rests on both calling the same
+  decode function rather than on verified equivalence.
+- **"4 workers per CPU" in the chart title is a label, not a configuration.**
+  The code runs one worker process per CPU — so 1, 2 and 4 workers at the three
+  points. The string is carried through print statements and the figure title
+  and is contradicted by the code it describes.
+- **CPU allocation was not controlled.** No affinity pinning, no reserved cores.
+- Because of the asymmetry above, each implementation's scaling is reported
+  against its own baseline. Neither is presented as universally faster.
 
-- Python 3.8.10+
-- PyTorch 1.13.1+
-- CUDA 12.3+
-- Joblib, Dask, NumPy, OpenCV, H5py
-- Weights & Biases (for monitoring)
+### DDP — real feature store
 
-## Key Research Findings
+| GPUs | Speedup | Efficiency |
+|---:|---:|---:|
+| 1 | 1.00x | 100% |
+| 2 | ~1.30x | ~65.2% |
+| 3 | ~1.41x | ~47.2% |
 
-- DDP and FSDP consistently outperform DP across all GPU configurations
-- 2-GPU configurations show the highest efficiency (≈62%) 
-- 3-GPU setups provide fastest absolute training times with acceptable efficiency (≈50%)
-- Mixed precision training delivers substantial speedups with minimal accuracy impact
+Adding the third GPU raises the speedup figure by about 8.5% in relative terms
+(1.30x to 1.41x), which corresponds to roughly a **7.8% reduction in elapsed
+training time** over the two-GPU run. Scaling efficiency falls about 18
+percentage points over the same step, from ~65.2% to ~47.2%. The third GPU is
+doing real work and most of it is being spent on coordination.
 
-## Future Work
+### FSDP — real feature store, fp16 mixed precision
 
-- Testing on larger GPU clusters (8+ GPUs)
-- Edge deployment optimization through model compression
-- Exploration of ZeRO-3 for even more efficient distributed training
-- Integration of additional modalities for improved detection accuracy
+| GPUs | Speedup |
+|---:|---:|
+| 1 | 1.00x |
+| 2 | ~1.35x |
+| 3 | ~1.65x |
 
-## References
+That is a **~39% reduction in training time** from 1 to 3 GPUs. It is a
+wall-clock measurement. The codebase contains no GPU-memory instrumentation, so
+no memory claim is made here.
 
+### DataParallel — synthetic workload
+
+| GPUs | Time |
+|---:|---:|
+| 1 | 388.7 s |
+| 2 | 315.9 s |
+| 3 | 261.0 s |
+
+**This benchmark does not share a workload with the other two.** It runs a
+synthetic tensor dataset through a deliberately heavy compute model, while DDP
+and FSDP train the real anomaly head on the HDF5 feature store. Its timings
+describe scaling behaviour and cannot be ranked against DDP or FSDP in either
+direction.
+
+## What these numbers do and do not establish
+
+- **GPU counts.** The DDP, FSDP and DataParallel charts explicitly measure 1, 2
+  and 3 GPUs; those counts are established. The academic report describes the
+  machine as carrying 4x Tesla V100 plus an RTX A5000, while the presentation
+  notes describe three V100s, so the **physical inventory and the exact device
+  model behind each run are not settled** — only the number of devices each
+  benchmark used.
+- **Single node.** All runs are on one multi-GPU machine. Multi-node execution
+  was listed as future work and never run.
+- **Two variables move together.** The training set is fixed and sharded with a
+  `DistributedSampler`, but the harness also changes batch size with GPU count,
+  so the global batch grows as devices are added. Batch-size effects are
+  therefore not separated from parallelism effects. Holding the global batch
+  fixed would be the cleaner comparison and was not run.
+- **Mixed precision** (fp16 autocast plus a gradient scaler) exists only in the
+  FSDP path. It is not part of the DDP or DataParallel runs.
+- **FSDP sharding strategy.** The implementation defaults to `FULL_SHARD` and
+  exposes the strategy as a command-line argument. The value used in the
+  measured run was written to a results file that has not survived, so the
+  speedups above are attributed to no particular sharding strategy.
+- **Classification metrics are not published here.** The reported accuracy,
+  precision, recall and F1 from the original write-up are not mutually
+  consistent as a single binary evaluation, and no checkpoint or per-epoch
+  metric history survives to explain why.
+- **Visual modality only.** The pipeline was designed to fuse pose-estimation
+  features alongside the visual ones, but the preprocessing run logs show the
+  pose directory was absent and no alternative was found, so the executed
+  pipeline used ResNet-50 visual features alone.
+
+### On reproducibility
+
+The figures above are **recorded measurements** backed by surviving benchmark
+charts and results files. They are not an independently reproducible benchmark
+suite: the cluster environment, the exact per-run configuration and the command
+lines that produced each chart were not retained, and the processed feature
+store is not published. The retained notebook source sweeps a narrower set of
+CPU counts than the chart shows and records different timings from its own
+captured run, which places the chart in a session whose configuration no longer
+exists. Re-running these experiments would require rebuilding the dataset and
+re-deriving the configuration, and the numbers would not be expected to match.
+
+## Stack
+
+`Python` · `PyTorch` · `DDP` · `FSDP` · `DataParallel` · `NCCL` ·
+`Joblib` · `Dask` · `HDF5 / h5py` · `OpenCV` · `ResNet-50` · `Weights & Biases`
+
+## Links
+
+- [Case study](https://malavgajera.is-a.dev/projects/distributed-training-infra)
 - [UCF Crime Dataset](https://www.crcv.ucf.edu/projects/real-world/)
 - [Distributed Training in PyTorch](https://pytorch.org/tutorials/beginner/dist_overview.html)
 - [FSDP Documentation](https://pytorch.org/docs/stable/fsdp.html)
@@ -97,3 +201,7 @@ We utilized the UCF Crime dataset, a comprehensive collection of real-world surv
 
 - Vanshi Patel
 - Malav Gajera
+
+A two-person graduate project. The preprocessing pipeline, feature store and
+distributed training benchmarks were built and run as team work; the surviving
+records do not attribute individual components, so no split is claimed here.
